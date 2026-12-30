@@ -1688,7 +1688,7 @@ async function openShipReview(){
     if(recipients?.success){
       mail.to = uniqueEmails(recipients.data?.to);
       const alreadyListed = new Set(mail.to);
-      mail.cc = uniqueEmails(recipients.data?.cc)
+      mail.cc = uniqueEmails([...(recipients.data?.cc || []), ...ALWAYS_CC_EMAILS])
         .filter(email => email !== currentAuthUserEmail && !alreadyListed.has(email));
     }else{
       mail.error = String(recipients?.error?.message || 'unknown error');
@@ -1771,6 +1771,9 @@ async function openShipReview(){
      CC : the shoreside users
    The user reads the email and presses Send in Gmail.
 ============================================================ */
+
+// Addresses that are always copied on the Ship Review email (in addition to the shoreside team).
+const ALWAYS_CC_EMAILS = ['aleksei.sologubov@virginvoyages.com'];
 
 function uniqueEmails(list){
   const seen = new Set();
