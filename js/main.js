@@ -1665,6 +1665,69 @@ function bindChecklistButtons(){
    OPEN SHIP REVIEW
 ============================================================ */
 
+/* ============================================================
+   DRIVE BACKUP: every submitted report is also saved as a PDF in Google Drive
+   (folder "Ship Visit Reports - Backup"), through the Apps Script in DriveBackup.gs.
+   Paste the Web app URL of that script below. While it is empty, nothing is uploaded.
+============================================================ */
+
+const BACKUP_URL = '';
+const BACKUP_SECRET = 'BhV-lBlwiv0pArbFgofGyGQgmRY6Ys2K';
+
+async function backupSubmittedReportToDrive(reportId){
+  if(!BACKUP_URL || !reportId) return { skipped:true };
+  let pdfUrl = '';
+  try{
+    const fresh = await getReport(reportId);
+    const stored = fresh?.success ? fresh.data : null;
+    if(!stored?.report_data?.state) throw new Error('The submitted report could not be loaded.');
+    const meta = {
+      ...(stored.report_data.meta || {}),
+      ship: stored.ship || stored.report_data.meta?.ship || '',
+      dateOn: stored.date_on || stored.report_data.meta?.dateOn || '',
+      dateOff: stored.date_off || stored.report_data.meta?.dateOff || '',
+      reviewer: stored.reviewer || stored.report_data.meta?.reviewer || ''
+    };
+    const pdf = await getPDFModule();
+    if(!pdf) throw new Error('The PDF module could not be loaded.');
+    const result = await pdf.generatePDF({ preview: true, state: stored.report_data.state, meta });
+    if(!result || !result.url) throw new Error('The PDF could not be created.');
+    pdfUrl = result.url;
+
+    const blob = await (await fetch(pdfUrl)).blob();
+    const pdfBase64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+      reader.onerror = () => reject(reader.error || new Error('Could not read the PDF.'));
+      reader.readAsDataURL(blob);
+    });
+
+    const fileName = `${meta.ship || 'Ship'} - ${meta.dateOn || ''} to ${meta.dateOff || ''} - Ship Visit Report.pdf`;
+    /* text/plain keeps this a simple request, so the browser does not block it. */
+    await fetch(BACKUP_URL, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        secret: BACKUP_SECRET,
+        reportId,
+        ship: meta.ship,
+        reviewer: meta.reviewer,
+        submittedAt: stored.submitted_at || new Date().toISOString(),
+        fileName,
+        pdfBase64
+      })
+    });
+    return { success:true };
+  }catch(error){
+    console.error('Drive backup failed:', error);
+    return { success:false, error };
+  }finally{
+    if(pdfUrl) URL.revokeObjectURL(pdfUrl);
+  }
+}
+
+
 /* "Submit Report" appears on the checklist after the report was sent to Ship Review. */
 function updateSubmitReportButton(){
   const button = document.getElementById('submitReportBtn');
@@ -1704,6 +1767,12 @@ async function submitReportFinal(){
     showToast('REPORT SUBMITTED');
     showScreen('submitted');
     await loadSubmittedReportsScreen();
+    /* Backup copy to Google Drive. A failure here never undoes the submit. */
+    if(BACKUP_URL){
+      showToast('Saving a backup copy to Google Drive…');
+      const backup = await backupSubmittedReportToDrive(reportId);
+      showToast(backup?.success ? 'Backup saved to Google Drive' : 'Report submitted, but the Drive backup failed');
+    }
   }catch(error){
     console.error('submitReportFinal:', error);
     showError('The report could not be submitted.', error);
