@@ -1722,29 +1722,29 @@ async function openShipReview(){
   });
   if(!choice.proceed) return;
 
-  /* 4) Submit: the report leaves Open Reports and moves to Submitted Reports. */
+  /* 4) Mark the report as sent to Ship Review. It stays in Open Reports. */
   try{
     const finalSave = await saveOpenReport({ reportId, meta: getMeta(), state: getState() });
     if(!finalSave || !finalSave.success){
-      throw finalSave?.error || new Error('Could not save the report before submitting.');
+      throw finalSave?.error || new Error('Could not save the report before sending.');
     }
     const now = new Date().toISOString();
     const { data: updated, error: updateError } = await supabase
       .from('ship_visit_reports')
-      .update({ status: 'submitted', submitted_at: now, updated_at: now })
+      .update({ submitted_at: now })
       .eq('id', reportId)
       .eq('status', 'open')
       .select()
       .maybeSingle();
     if(updateError) throw updateError;
     if(!updated){
-      throw new Error('The report was not submitted. Your account may not be allowed to submit this report.');
+      throw new Error('The report was not sent. Your account may not be allowed to update this report.');
     }
-    showToast('REPORT SUBMITTED');
-    showScreen('submitted');
-    await loadSubmittedReportsScreen();
+    showToast('SENT TO SHIP REVIEW');
+    showScreen('open');
+    await loadOpenReportsScreen();
   }catch(error){
-    console.error('openShipReview submit:', error);
+    console.error('openShipReview send:', error);
     showError(
       'Could not send the report to Ship Review.' +
       (choice.gmailOpened ? '\n\nThe Gmail tab is only a draft. Close it without sending.' : ''),
@@ -4326,6 +4326,8 @@ function renderOpenReports(
               </button>
 
             </div>
+
+            ${report.submitted_at ? `<div style="margin-top:8px;padding:7px 10px;border-radius:8px;background:#F3EEF6;color:#3C1053;font-size:11px;font-weight:700;line-height:1.4;">&#10003; Sent to Ship Review on ${escapeHtml(new Date(report.submitted_at).toLocaleString())}</div>` : ''}
 
             ${reportDeleteButton(
               report
