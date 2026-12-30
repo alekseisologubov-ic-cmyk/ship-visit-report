@@ -1847,29 +1847,46 @@ function closeMailWindow(mailWindow){
   try{ if(mailWindow && !mailWindow.closed) mailWindow.close(); }catch(_error){}
 }
 
+// 2026-10-13 -> "13 Oct 2026" (no time-zone shift; anything else is shown as typed).
+function formatEmailDate(value){
+  const text = String(value || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if(!match) return text;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if(Number.isNaN(date.getTime())) return text;
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+// The automatic message that opens in Gmail. The user can still edit it before sending.
 function buildShipHandoverEmail(reportId){
   const meta = getMeta() || {};
   const state = getState() || {};
   const ship = String(meta.ship || 'the ship').trim();
-  const dates = [meta.dateOn, meta.dateOff].filter(Boolean).join(' to ');
+  const reportName = `${ship} Ship Visit Report`;
+  const fromDate = formatEmailDate(meta.dateOn);
+  const toDate = formatEmailDate(meta.dateOff);
+  const dates = fromDate && toDate ? `${fromDate} to ${toDate}` : (fromDate || toDate);
   const followUps = Object.values(state).filter(item => item && item.followUpNeeded).length;
   const link = `${window.location.origin}${window.location.pathname}?report=${encodeURIComponent(reportId)}`;
 
-  const subject = `Ship Visit Report - ${ship}${dates ? ` (${dates})` : ''}${followUps ? ' - ship response needed' : ''}`;
+  const subject = `Ship Visit Report ready for review - ${ship}${dates ? ` (${dates})` : ''}`;
+
   const lines = [
     `Hello ${ship} team,`,
     '',
-    `The Ship Visit Report for ${ship}${dates ? ` (${dates})` : ''} has been sent to Ship Review.`,
-    ''
+    'The Ship Visit Report is ready for your review.',
+    '',
+    `Report: ${reportName}`
   ];
   if(meta.reviewer) lines.push(`Reviewer: ${meta.reviewer}`);
+  if(dates) lines.push(`Visit dates: ${dates}`);
+  if(followUps) lines.push(`Follow-up points needing a ship response: ${followUps}`);
   lines.push(
-    `Follow-up points for the ship: ${followUps}`,
     '',
     'Please sign in with your Ship Visit Report login to review the findings and add your responses:',
     link,
     '',
-    'Kind regards,'
+    'Thank you,'
   );
   return { subject, body: lines.join('\n') };
 }
