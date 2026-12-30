@@ -104,7 +104,6 @@ import {
   saveShipboardOpenUpdates,
   setShipboardOpenComment,
   getReportEmailRecipients,
-  getReportOwnership,
   getAuthContext,
   signInWithPassword,
   signOutUser,
@@ -315,8 +314,6 @@ async function hydratePhotoElements(root){
 
 let checklistModule = null;
 
-let reviewModule = null;
-
 let pdfModule = null;
 
 
@@ -460,7 +457,6 @@ const SCREENS = [
   'home',
   'setup',
   'checklist',
-  'review',
   'summary',
   'followups',
   'open',
@@ -597,7 +593,7 @@ async function initializeAuthorizedApp(context){
     bindHomeButtons();
     bindCreateReport();
     bindChecklistButtons();
-    bindReviewButtons();
+    
     bindSummaryButtons();
     bindFollowUpButtons();
     bindPDFButtons();
@@ -676,7 +672,6 @@ function applyShipOnlyUI(){
   [
     'setupHeaderBack',
     'checklistHeaderBack',
-    'reviewHeaderBack',
     'summaryHeaderBack',
     'followupsHeaderBack',
     'openHeaderBack',
@@ -875,48 +870,6 @@ async function getChecklistModule(){
 }
 
 
-async function getReviewModule(){
-
-  if(
-    reviewModule
-  ){
-
-    return reviewModule;
-
-  }
-
-
-  try{
-
-    reviewModule =
-      await import(
-        './review.js'
-      );
-
-
-    return reviewModule;
-
-  }catch(error){
-
-    console.error(
-      'review.js:',
-      error
-    );
-
-
-    showError(
-      'Ship Review module could not be loaded.',
-      error
-    );
-
-
-    return null;
-
-  }
-
-}
-
-
 async function getPDFModule(){
 
   if(
@@ -1037,19 +990,6 @@ export function showScreen(
     }
   );
 
-
-  if(target === 'checklist'){
-    const reviewBtn = document.getElementById('shipReviewBtn');
-    const summaryButton = document.getElementById('summaryBtn');
-    if(reviewBtn){
-      reviewBtn.textContent = 'Review Report';
-      // Report Summary is no longer needed: Review Report shows the full PDF.
-      if(summaryButton){
-        reviewBtn.className = summaryButton.className;
-        summaryButton.style.display = 'none';
-      }
-    }
-  }
 
   window.scrollTo(
     0,
@@ -1704,104 +1644,118 @@ async function openShipReview(){
 
   if(!isAdmin() && !canEditActiveReport()){ alert('You can send a report to Ship Review only if you created it or your name is listed as Reviewer on this Open report.'); return; }
 
-  const saved =
-    await saveCurrentReport();
-
-
-  if(
-    !saved
-  ){
-
-    alert(
-      'Could not save the report.' + saveFailureDetail()
-    );
-
-
+  const saved = await saveCurrentReport();
+  if(!saved){
+    alert('Could not save the report.' + saveFailureDetail());
     return;
-
   }
 
+  const reportId = getReportId();
+  if(!reportId){ alert('No active report was found.'); return; }
 
-  const review =
-    await getReviewModule();
-
-
-  if(
-    !review
-  ){
-
-    return;
-
-  }
-
-
+  /* Only the person who created the report may submit it. */
+  let createdBy = '';
+  let userId = '';
   try{
+    const { data: ownerRow } = await supabase.from('ship_visit_reports').select('created_by').eq('id', reportId).maybeSingle();
+    createdBy = ownerRow?.created_by || '';
+    const { data: authData } = await supabase.auth.getUser();
+    userId = authData?.user?.id || '';
+  }catch(_error){}
+  if(!userId || !createdBy || String(userId) !== String(createdBy)){
+    alert('Only the person who created this report can submit it.');
+    return;
+  }
 
-    if(
-      typeof review.setReviewCallbacks ===
-      'function'
-    ){
+  /* At least one checked checklist point is required. */
+  const reportState = getState() || {};
+  let checkedCount = 0;
+  SECTIONS.forEach(section => section.items.forEach((_text, index) => {
+    if(reportState[`${section.id}__${index}`]?.checked) checkedCount += 1;
+  }));
+  if(checkedCount === 0){
+    alert('Please check at least one checklist point before submitting the report.');
+    return;
+  }
 
-      review.setReviewCallbacks({
+  const submitButton = document.getElementById('shipReviewBtn');
 
-        sentToShip:
-          async function(){
-
-            shipReviewSentFlag = true;
-
-            showToast(
-              'REPORT SUBMITTED'
-            );
-
-
-            showScreen(
-              'submitted'
-            );
-
-
-            await loadSubmittedReportsScreen();
-
-          }
-
-      });
-
+  /* 1) Who receives the email: ship-side users of this ship (To) and shoreside users (CC). */
+  const mail = { to: [], cc: [], error: '' };
+  if(submitButton) submitButton.disabled = true;
+  try{
+    const recipients = await getReportEmailRecipients(reportId);
+    if(recipients?.success){
+      mail.to = uniqueEmails(recipients.data?.to);
+      const alreadyListed = new Set(mail.to);
+      mail.cc = uniqueEmails(recipients.data?.cc)
+        .filter(email => email !== currentAuthUserEmail && !alreadyListed.has(email));
+    }else{
+      mail.error = String(recipients?.error?.message || 'unknown error');
     }
-
-
-    const prepared =
-      await withTimeout(
-        review.prepareShipReview(),
-        15000,
-        'Preparing Ship Review timed out.'
-      );
-
-
-    if(
-      prepared === false
-    ){
-
-      return;
-
-    }
-
-
-    showScreen(
-      'review'
-    );
-
   }catch(error){
+    mail.error = String(error?.message || 'unknown error');
+  }finally{
+    if(submitButton) submitButton.disabled = false;
+  }
 
-    console.error(
-      'openShipReview:',
-      error
-    );
+  /* 2) Write the email now, while the report is still loaded. */
+  let gmailUrl = '';
+  if(mail.to.length){
+    try{
+      const draft = buildShipHandoverEmail(reportId);
+      gmailUrl = buildGmailComposeUrl({ to: mail.to, cc: mail.cc, subject: draft.subject, body: draft.body });
+    }catch(error){
+      console.error('Could not write the ship handover email:', error);
+      mail.to = [];
+      mail.error = String(error?.message || 'the email text could not be written');
+    }
+  }
 
+  /* 3) Tell the user what will happen. Confirming opens Gmail right away. */
+  const choice = await showShipEmailDialog({
+    ship: getMeta()?.ship || '',
+    to: mail.to,
+    cc: mail.cc,
+    error: mail.error,
+    gmailUrl
+  });
+  if(!choice.proceed) return;
 
+  /* 4) Submit: the report leaves Open Reports and moves to Submitted Reports. */
+  try{
+    const finalSave = await saveOpenReport({ reportId, meta: getMeta(), state: getState() });
+    if(!finalSave || !finalSave.success){
+      throw finalSave?.error || new Error('Could not save the report before submitting.');
+    }
+    const now = new Date().toISOString();
+    const { data: updated, error: updateError } = await supabase
+      .from('ship_visit_reports')
+      .update({ status: 'submitted', submitted_at: now, updated_at: now })
+      .eq('id', reportId)
+      .eq('status', 'open')
+      .select()
+      .maybeSingle();
+    if(updateError) throw updateError;
+    if(!updated){
+      throw new Error('The report was not submitted. Your account may not be allowed to submit this report.');
+    }
+    showToast('REPORT SUBMITTED');
+    showScreen('submitted');
+    await loadSubmittedReportsScreen();
+  }catch(error){
+    console.error('openShipReview submit:', error);
     showError(
-      'Could not open Ship Review.',
+      'Could not send the report to Ship Review.' +
+      (choice.gmailOpened ? '\n\nThe Gmail tab is only a draft. Close it without sending.' : ''),
       error
     );
+    return;
+  }
 
+  /* 5) The browser blocked the Gmail window: one click opens it. */
+  if(choice.popupBlocked && gmailUrl){
+    showGmailReadyDialog(gmailUrl);
   }
 
 }
@@ -1818,9 +1772,6 @@ async function openShipReview(){
    The user reads the email and presses Send in Gmail.
 ============================================================ */
 
-// Set by the Ship Review "sent" callback, so the Gmail window only opens after a real send.
-let shipReviewSentFlag = false;
-
 function uniqueEmails(list){
   const seen = new Set();
   const result = [];
@@ -1832,15 +1783,6 @@ function uniqueEmails(list){
     }
   });
   return result;
-}
-
-async function reportNoLongerOpen(reportId){
-  try{
-    const result = await getReportOwnership(reportId);
-    return Boolean(result?.success && result.data?.status && result.data.status !== 'open');
-  }catch(_error){
-    return false;
-  }
 }
 
 // 2026-10-13 -> "13 Oct 2026" (no time-zone shift; anything else is shown as typed).
@@ -2033,127 +1975,6 @@ function showGmailReadyDialog(url){
 /* ============================================================
    REVIEW
 ============================================================ */
-
-function bindReviewButtons(){
-
-  bindClick(
-    'reviewBackBtn',
-    async function(){
-
-      await returnToChecklist();
-
-    }
-  );
-
-
-  bindClick(
-    'reviewSubmitBtn',
-    async function(){
-
-      const review =
-        await getReviewModule();
-
-
-      if(
-        !review
-      ){
-
-        return;
-
-      }
-
-
-      const reportId = getReportId();
-      const submitButton = document.getElementById('reviewSubmitBtn');
-
-      /* 1) Who receives the email: ship-side users of this ship (To) and shoreside users (CC). */
-      const mail = { to: [], cc: [], error: '' };
-      if(submitButton) submitButton.disabled = true;
-      try{
-        const recipients = await getReportEmailRecipients(reportId);
-        if(recipients?.success){
-          mail.to = uniqueEmails(recipients.data?.to);
-          const alreadyListed = new Set(mail.to);
-          mail.cc = uniqueEmails(recipients.data?.cc)
-            .filter(email => email !== currentAuthUserEmail && !alreadyListed.has(email));
-        }else{
-          mail.error = String(recipients?.error?.message || 'unknown error');
-        }
-      }catch(error){
-        mail.error = String(error?.message || 'unknown error');
-      }finally{
-        if(submitButton) submitButton.disabled = false;
-      }
-
-      /* 2) Write the email now, while the report is still loaded. */
-      let gmailUrl = '';
-      if(mail.to.length){
-        try{
-          const draft = buildShipHandoverEmail(reportId);
-          gmailUrl = buildGmailComposeUrl({ to: mail.to, cc: mail.cc, subject: draft.subject, body: draft.body });
-        }catch(error){
-          console.error('Could not write the ship handover email:', error);
-          mail.to = [];
-          mail.error = String(error?.message || 'the email text could not be written');
-        }
-      }
-
-      /* 3) Tell the user what will happen. Confirming opens Gmail right away. */
-      const choice = await showShipEmailDialog({
-        ship: getMeta()?.ship || '',
-        to: mail.to,
-        cc: mail.cc,
-        error: mail.error,
-        gmailUrl
-      });
-      if(!choice.proceed) return;
-
-
-      /* 4) Send the report to Ship Review. */
-      shipReviewSentFlag = false;
-
-      try{
-
-        await review.sendCurrentReportToShip();
-
-      }catch(error){
-
-        console.error(
-          'reviewSubmitBtn:',
-          error
-        );
-
-
-        showError(
-          'Could not send the report to Ship Review.' +
-          (choice.gmailOpened ? '\n\nThe Gmail tab is only a draft. Close it without sending.' : ''),
-          error
-        );
-
-        return;
-
-      }
-
-
-      /* 5) Check the result, and warn if the email is open but the report was not sent. */
-      const sent = shipReviewSentFlag || await reportNoLongerOpen(reportId);
-      if(!sent){
-        if(choice.gmailOpened){
-          alert('The report was not sent to Ship Review. Do not send the Gmail message yet; close it, or send it once the report has been sent.');
-        }
-        return;
-      }
-
-      // The browser blocked the Gmail tab: one click opens it.
-      if(choice.popupBlocked && gmailUrl){
-        showGmailReadyDialog(gmailUrl);
-      }
-
-    }
-  );
-
-}
-
 
 async function returnToChecklist(){
 
@@ -7092,16 +6913,6 @@ function bindHeaderBackButtons(){
 
 
   bindClick(
-    'reviewHeaderBack',
-    async function(){
-
-      await returnToChecklist();
-
-    }
-  );
-
-
-  bindClick(
     'summaryHeaderBack',
     async function(){
       if(summaryReturnScreen === 'submitted'){
@@ -7524,8 +7335,6 @@ window.addEventListener(
 export {
 
   getChecklistModule,
-
-  getReviewModule,
 
   getPDFModule,
 
