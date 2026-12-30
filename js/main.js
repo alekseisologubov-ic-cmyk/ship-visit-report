@@ -1843,10 +1843,6 @@ async function reportNoLongerOpen(reportId){
   }
 }
 
-function closeMailWindow(mailWindow){
-  try{ if(mailWindow && !mailWindow.closed) mailWindow.close(); }catch(_error){}
-}
-
 // 2026-10-13 -> "13 Oct 2026" (no time-zone shift; anything else is shown as typed).
 function formatEmailDate(value){
   const text = String(value || '').trim();
@@ -1905,16 +1901,6 @@ function buildGmailComposeUrl({ to, cc, subject, body }){
   return `https://mail.google.com/mail/?${parts.join('&')}`;
 }
 
-function openGmailCompose(url, mailWindow){
-  if(mailWindow && !mailWindow.closed){
-    try{
-      mailWindow.location.href = url;
-      return;
-    }catch(_error){ /* fall through to the button below */ }
-  }
-  showGmailReadyDialog(url);
-}
-
 function createModalOverlay(label){
   const overlay = document.createElement('div');
   overlay.setAttribute('role', 'dialog');
@@ -1928,11 +1914,12 @@ const SHIP_EMAIL_CARD_STYLE = 'width:100%;max-width:520px;max-height:90vh;overfl
 const SHIP_EMAIL_PRIMARY_BUTTON_STYLE = 'flex:1 1 220px;min-height:44px;padding:10px 14px;border:0;border-radius:8px;background:var(--vv-red,#E10A0A);color:#FFFFFF;font:inherit;font-size:12px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;text-align:center;text-decoration:none;cursor:pointer;display:flex;align-items:center;justify-content:center;box-sizing:border-box;';
 const SHIP_EMAIL_SECONDARY_BUTTON_STYLE = 'flex:1 1 120px;min-height:44px;padding:10px 14px;border:1px solid var(--vv-squid,#3C1053);border-radius:8px;background:#FFFFFF;color:var(--vv-squid,#3C1053);font:inherit;font-size:12px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;cursor:pointer;box-sizing:border-box;';
 
-// Shown before the report is sent. Resolves { proceed, mailWindow }.
-// The (blank) Gmail tab is opened inside the confirm click so the browser does not block it.
-function showShipEmailDialog({ ship, to, cc, error }){
+// Shown before the report is sent. Resolves { proceed, gmailOpened, popupBlocked }.
+// Gmail (with the email already filled in) opens in its own window straight from the confirm click, so the
+// browser never blocks it and it does not depend on how long the send takes.
+function showShipEmailDialog({ ship, to, cc, error, gmailUrl }){
   return new Promise(resolve => {
-    const hasRecipients = to.length > 0;
+    const hasRecipients = to.length > 0 && Boolean(gmailUrl);
     const previousFocus = document.activeElement;
     const overlay = createModalOverlay('Send to Ship Review');
 
@@ -1943,7 +1930,7 @@ function showShipEmailDialog({ ship, to, cc, error }){
     const notice = hasRecipients ? '' : `
       <div style="margin-top:12px;padding:10px 12px;border-left:4px solid #C41425;border-radius:6px;background:#FFF1F2;color:#7A0C16;font-size:12px;line-height:1.5;">
         ${escapeHtml(error
-          ? `The ship team's email addresses could not be loaded (${error}).`
+          ? `The email to the ship team could not be prepared (${error}).`
           : `No ship-side users were found for ${ship || 'this ship'}.`)}
         The report will still be sent to Ship Review, but Gmail will not open.
       </div>`;
@@ -1981,28 +1968,38 @@ function showShipEmailDialog({ ship, to, cc, error }){
       resolve(result);
     };
     const onKeydown = event => {
-      if(event.key === 'Escape') finish({ proceed: false, mailWindow: null });
+      if(event.key === 'Escape') finish({ proceed: false });
     };
 
     overlay.addEventListener('click', event => {
-      if(event.target === overlay) finish({ proceed: false, mailWindow: null });
+      if(event.target === overlay) finish({ proceed: false });
     });
     overlay.querySelector('[data-ship-email-cancel]').addEventListener('click', () => {
-      finish({ proceed: false, mailWindow: null });
+      finish({ proceed: false });
     });
     overlay.querySelector('[data-ship-email-confirm]').addEventListener('click', () => {
-      let mailWindow = null;
+      let gmailOpened = false;
+      let popupBlocked = false;
       if(hasRecipients){
         try{
-          mailWindow = window.open('about:blank', '_blank');
-          if(mailWindow){
-            mailWindow.document.write('<title>Preparing email</title><p style="font:16px Arial,sans-serif;padding:24px;">Preparing your email in Gmail...</p>');
-          }
+          // A separate, compose-sized window; the same name reuses it if the user sends again.
+          const width = Math.min(1000, window.screen?.availWidth || 1000);
+          const height = Math.min(820, window.screen?.availHeight || 820);
+          const left = Math.max(0, Math.round(((window.screen?.availWidth || width) - width) / 2));
+          const top = Math.max(0, Math.round(((window.screen?.availHeight || height) - height) / 2));
+          const mailWindow = window.open(
+            gmailUrl,
+            'shipVisitReportEmail',
+            `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
+          );
+          gmailOpened = Boolean(mailWindow);
+          popupBlocked = !mailWindow;
+          try{ if(mailWindow) mailWindow.opener = null; }catch(_error){}
         }catch(_error){
-          mailWindow = null;
+          popupBlocked = true;
         }
       }
-      finish({ proceed: true, mailWindow });
+      finish({ proceed: true, gmailOpened, popupBlocked });
     });
 
     document.addEventListener('keydown', onKeydown);
@@ -2088,20 +2085,31 @@ function bindReviewButtons(){
         if(submitButton) submitButton.disabled = false;
       }
 
-      /* 2) Tell the user what will happen and ask them to confirm. */
+      /* 2) Write the email now, while the report is still loaded. */
+      let gmailUrl = '';
+      if(mail.to.length){
+        try{
+          const draft = buildShipHandoverEmail(reportId);
+          gmailUrl = buildGmailComposeUrl({ to: mail.to, cc: mail.cc, subject: draft.subject, body: draft.body });
+        }catch(error){
+          console.error('Could not write the ship handover email:', error);
+          mail.to = [];
+          mail.error = String(error?.message || 'the email text could not be written');
+        }
+      }
+
+      /* 3) Tell the user what will happen. Confirming opens Gmail right away. */
       const choice = await showShipEmailDialog({
         ship: getMeta()?.ship || '',
         to: mail.to,
         cc: mail.cc,
-        error: mail.error
+        error: mail.error,
+        gmailUrl
       });
       if(!choice.proceed) return;
 
-      // Written now, before sending, while the report is still loaded.
-      const draft = mail.to.length ? buildShipHandoverEmail(reportId) : null;
 
-
-      /* 3) Send the report to Ship Review. */
+      /* 4) Send the report to Ship Review. */
       shipReviewSentFlag = false;
 
       try{
@@ -2110,8 +2118,6 @@ function bindReviewButtons(){
 
       }catch(error){
 
-        closeMailWindow(choice.mailWindow);
-
         console.error(
           'reviewSubmitBtn:',
           error
@@ -2119,7 +2125,8 @@ function bindReviewButtons(){
 
 
         showError(
-          'Could not send the report to Ship Review.',
+          'Could not send the report to Ship Review.' +
+          (choice.gmailOpened ? '\n\nThe Gmail tab is only a draft. Close it without sending.' : ''),
           error
         );
 
@@ -2128,18 +2135,18 @@ function bindReviewButtons(){
       }
 
 
-      /* 4) Only if the report really left "open", open the email in the user's Gmail. */
+      /* 5) Check the result, and warn if the email is open but the report was not sent. */
       const sent = shipReviewSentFlag || await reportNoLongerOpen(reportId);
       if(!sent){
-        closeMailWindow(choice.mailWindow);
+        if(choice.gmailOpened){
+          alert('The report was not sent to Ship Review. Do not send the Gmail message yet; close it, or send it once the report has been sent.');
+        }
         return;
       }
 
-      if(draft){
-        openGmailCompose(
-          buildGmailComposeUrl({ to: mail.to, cc: mail.cc, subject: draft.subject, body: draft.body }),
-          choice.mailWindow
-        );
+      // The browser blocked the Gmail tab: one click opens it.
+      if(choice.popupBlocked && gmailUrl){
+        showGmailReadyDialog(gmailUrl);
       }
 
     }
