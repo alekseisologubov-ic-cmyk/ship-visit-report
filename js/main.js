@@ -991,6 +991,8 @@ export function showScreen(
   );
 
 
+  if(target === 'checklist') updateSubmitReportButton();
+
   window.scrollTo(
     0,
     0
@@ -1595,6 +1597,8 @@ function bindChecklistButtons(){
   );
 
 
+  bindClick('submitReportBtn', submitReportFinal);
+
   bindClick(
     'shipReviewBtn',
     async function(){
@@ -1639,6 +1643,54 @@ function bindChecklistButtons(){
 /* ============================================================
    OPEN SHIP REVIEW
 ============================================================ */
+
+/* "Submit Report" appears on the checklist after the report was sent to Ship Review. */
+function updateSubmitReportButton(){
+  const button = document.getElementById('submitReportBtn');
+  if(!button) return;
+  const record = activeReportRecord || {};
+  const sent = Boolean(record.submitted_at) && String(record.status || 'open') === 'open';
+  const isCreator = Boolean(currentAuthUserId && record.created_by && String(record.created_by) === String(currentAuthUserId));
+  const visible = sent && isCreator && !isShipboard();
+  button.style.display = visible ? '' : 'none';
+  const gap = document.getElementById('submitReportGap');
+  if(gap) gap.style.display = visible ? '' : 'none';
+}
+
+async function submitReportFinal(){
+  const reportId = getReportId();
+  if(!reportId){ alert('No active report was found.'); return; }
+  const button = document.getElementById('submitReportBtn');
+  if(!window.confirm('Submit this report?\n\nIt will leave Open Reports and move to Submitted Reports.')) return;
+  if(button) button.disabled = true;
+  try{
+    const saved = await saveOpenReport({ reportId, meta: getMeta(), state: getState() });
+    if(!saved || !saved.success){
+      throw saved?.error || new Error('Could not save the report before submitting.');
+    }
+    const now = new Date().toISOString();
+    const { data, error } = await supabase
+      .from('ship_visit_reports')
+      .update({ status: 'submitted', submitted_at: now, updated_at: now })
+      .eq('id', reportId)
+      .eq('status', 'open')
+      .select()
+      .maybeSingle();
+    if(error) throw error;
+    if(!data){
+      throw new Error('The report was not submitted. Your account may not be allowed to submit this report.');
+    }
+    showToast('REPORT SUBMITTED');
+    showScreen('submitted');
+    await loadSubmittedReportsScreen();
+  }catch(error){
+    console.error('submitReportFinal:', error);
+    showError('The report could not be submitted.', error);
+  }finally{
+    if(button) button.disabled = false;
+  }
+}
+
 
 async function openShipReview(){
 
@@ -1740,6 +1792,7 @@ async function openShipReview(){
     if(!updated){
       throw new Error('The report was not sent. Your account may not be allowed to update this report.');
     }
+    activeReportRecord = { ...(activeReportRecord || {}), ...updated };
     showToast('SENT TO SHIP REVIEW');
     showScreen('open');
     await loadOpenReportsScreen();
