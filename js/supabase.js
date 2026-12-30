@@ -870,6 +870,35 @@ export async function submitShipResponse({
 
 
 /* =========================================================
+   EMAIL RECIPIENTS FOR "SEND TO SHIP REVIEW"
+   To = ship-side users of the report's ship, CC = shoreside users.
+   Requires the SQL function public.get_report_email_recipients.
+========================================================= */
+
+export async function getReportEmailRecipients(reportId){
+  try{
+    if(!reportId) throw new Error('Report ID is required.');
+    const { data, error } = await supabase.rpc('get_report_email_recipients', {
+      p_report_id: reportId
+    });
+    if(error) throw error;
+    return {
+      success: true,
+      data: {
+        ship: String(data?.ship || ''),
+        to: Array.isArray(data?.to) ? data.to : [],
+        cc: Array.isArray(data?.cc) ? data.cc : []
+      },
+      error: null
+    };
+  }catch(error){
+    console.error('getReportEmailRecipients:', error);
+    return { success:false, data:null, error };
+  }
+}
+
+
+/* =========================================================
    AUTHENTICATION AND ROLE
 ========================================================= */
 
@@ -1491,6 +1520,8 @@ export default {
   setShipboardOpenComment,
 
   manageShipFocusRequest,
+
+  getReportEmailRecipients,
 
   sendShipReportEmail,
 
