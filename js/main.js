@@ -620,7 +620,19 @@ function applyRoleUI(){
   });
   const migration = document.getElementById('migratePhotosButton');
   if(migration) migration.style.display = isAdmin() ? '' : 'none';
-  const backupAll = document.getElementById('backupAllBtn');
+  /* Create the button here if index.html does not have it, so main.js alone is enough. */
+  let backupAll = document.getElementById('backupAllBtn');
+  const submittedList = document.getElementById('reportList');
+  if(!backupAll && submittedList && submittedList.parentNode){
+    backupAll = document.createElement('button');
+    backupAll.type = 'button';
+    backupAll.id = 'backupAllBtn';
+    backupAll.className = 'btn-secondary';
+    backupAll.style.cssText = 'display:none;margin-bottom:14px';
+    backupAll.textContent = 'BACK UP ALL SUBMITTED REPORTS TO DRIVE';
+    submittedList.parentNode.insertBefore(backupAll, submittedList);
+    backupAll.addEventListener('click', backupAllSubmittedReportsToDrive);
+  }
   if(backupAll) backupAll.style.display = (isAdmin() && BACKUP_ALL_ALLOWED_EMAILS.includes(currentAuthUserEmail)) ? '' : 'none';
   const roleLabel = document.getElementById('authRoleLabel');
   if(roleLabel){
@@ -1676,7 +1688,7 @@ function bindChecklistButtons(){
 
 // Only this login sees the one-time "back up all" button.
 const BACKUP_ALL_ALLOWED_EMAILS = ['aleksei.sologubov-ic@virginvoyages.com'];
-const BACKUP_URL = '';
+const BACKUP_URL = 'https://script.google.com/macros/s/AKfycbxzDVFUrHgR-kdmkR8x9P-F1F0iNGApPh5UxqnUO-QEn5jSrwfxs8iaNEshdXAiZOlD/exec';
 const BACKUP_SECRET = 'BhV-lBlwiv0pArbFgofGyGQgmRY6Ys2K';
 
 async function backupSubmittedReportToDrive(reportId){
