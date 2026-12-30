@@ -941,6 +941,25 @@ export async function getAuthContext(){
   };
 }
 
+/* =========================================================
+   SIGN IN WITH GOOGLE
+   The Google account identifies the person. Access is still decided by the
+   app_user_roles table: only emails that have a role row can use the app.
+========================================================= */
+
+export async function signInWithGoogle(){
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: window.location.origin + window.location.pathname + window.location.search,
+      queryParams: { prompt: 'select_account' }
+    }
+  });
+  if(error) throw error;
+  return { success:true };
+}
+
+
 export async function signInWithPassword(email, password){
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanPassword = String(password || '');
@@ -1539,6 +1558,7 @@ export default {
   reportNeedsFollowUp,
   getAuthContext,
   signInWithPassword,
+  signInWithGoogle,
   signOutUser,
   getPhotoDisplayUrl,
   getPhotoDataUrl,
