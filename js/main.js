@@ -103,6 +103,8 @@ import {
   submitShipResponse,
   saveShipboardOpenUpdates,
   setShipboardOpenComment,
+  getReportEmailRecipients,
+  getReportOwnership,
   getAuthContext,
   signInWithPassword,
   signOutUser,
@@ -1503,7 +1505,15 @@ async function handleStartReport(){
    SAVE CURRENT REPORT
 ============================================================ */
 
+// Last reason a save failed, so alerts can show the real message instead of a generic one.
+let lastSaveError = null;
+function saveFailureDetail(){
+  const message = String(lastSaveError?.message || lastSaveError?.details || '').trim();
+  return message ? `\n\n${message}` : '';
+}
+
 async function saveCurrentReport(){
+  lastSaveError = null;
 
   const reportId =
     getReportId();
@@ -1538,14 +1548,15 @@ async function saveCurrentReport(){
             getState()
 
         }),
-        15000,
-        'Saving report timed out.'
+        60000,
+        'Saving the report timed out after 60 seconds.'
       );
 
 
     if(result?.success && result.data){
       activeReportRecord = result.data;
     }
+    if(!result?.success) lastSaveError = result?.error || new Error('The save was not accepted.');
 
     return Boolean(
       result &&
@@ -1558,6 +1569,7 @@ async function saveCurrentReport(){
       'saveCurrentReport:',
       error
     );
+    lastSaveError = error;
 
 
     return false;
@@ -1586,7 +1598,7 @@ function bindChecklistButtons(){
       ){
 
         alert(
-          'Could not save the report.'
+          'Could not save the report.' + saveFailureDetail()
         );
 
 
@@ -1701,7 +1713,7 @@ async function openShipReview(){
   ){
 
     alert(
-      'Could not save the report.'
+      'Could not save the report.' + saveFailureDetail()
     );
 
 
@@ -1734,6 +1746,8 @@ async function openShipReview(){
 
         sentToShip:
           async function(){
+
+            shipReviewSentFlag = true;
 
             showToast(
               'REPORT SUBMITTED'
@@ -1794,6 +1808,215 @@ async function openShipReview(){
 
 
 /* ============================================================
+   SEND TO SHIP REVIEW: EMAIL THE SHIP TEAM THROUGH GMAIL
+
+   When the report is sent to Ship Review, the user is told that an
+   email to the ship team will be prepared, and their own Gmail opens
+   with:
+     To : the ship-side (shipboard) users of this ship
+     CC : the shoreside users
+   The user reads the email and presses Send in Gmail.
+============================================================ */
+
+// Set by the Ship Review "sent" callback, so the Gmail window only opens after a real send.
+let shipReviewSentFlag = false;
+
+function uniqueEmails(list){
+  const seen = new Set();
+  const result = [];
+  (Array.isArray(list) ? list : []).forEach(value => {
+    const email = String(value || '').trim().toLowerCase();
+    if(email && !seen.has(email)){
+      seen.add(email);
+      result.push(email);
+    }
+  });
+  return result;
+}
+
+async function reportNoLongerOpen(reportId){
+  try{
+    const result = await getReportOwnership(reportId);
+    return Boolean(result?.success && result.data?.status && result.data.status !== 'open');
+  }catch(_error){
+    return false;
+  }
+}
+
+function closeMailWindow(mailWindow){
+  try{ if(mailWindow && !mailWindow.closed) mailWindow.close(); }catch(_error){}
+}
+
+function buildShipHandoverEmail(reportId){
+  const meta = getMeta() || {};
+  const state = getState() || {};
+  const ship = String(meta.ship || 'the ship').trim();
+  const dates = [meta.dateOn, meta.dateOff].filter(Boolean).join(' to ');
+  const followUps = Object.values(state).filter(item => item && item.followUpNeeded).length;
+  const link = `${window.location.origin}${window.location.pathname}?report=${encodeURIComponent(reportId)}`;
+
+  const subject = `Ship Visit Report - ${ship}${dates ? ` (${dates})` : ''}${followUps ? ' - ship response needed' : ''}`;
+  const lines = [
+    `Hello ${ship} team,`,
+    '',
+    `The Ship Visit Report for ${ship}${dates ? ` (${dates})` : ''} has been sent to Ship Review.`,
+    ''
+  ];
+  if(meta.reviewer) lines.push(`Reviewer: ${meta.reviewer}`);
+  lines.push(
+    `Follow-up points for the ship: ${followUps}`,
+    '',
+    'Please sign in with your Ship Visit Report login to review the findings and add your responses:',
+    link,
+    '',
+    'Kind regards,'
+  );
+  return { subject, body: lines.join('\n') };
+}
+
+function buildGmailComposeUrl({ to, cc, subject, body }){
+  const encodeList = list => list.map(email => encodeURIComponent(email)).join(',');
+  const parts = [
+    'view=cm',
+    'fs=1',
+    'tf=1',
+    `to=${encodeList(to)}`,
+    cc.length ? `cc=${encodeList(cc)}` : '',
+    `su=${encodeURIComponent(subject)}`,
+    `body=${encodeURIComponent(body)}`
+  ].filter(Boolean);
+  return `https://mail.google.com/mail/?${parts.join('&')}`;
+}
+
+function openGmailCompose(url, mailWindow){
+  if(mailWindow && !mailWindow.closed){
+    try{
+      mailWindow.location.href = url;
+      return;
+    }catch(_error){ /* fall through to the button below */ }
+  }
+  showGmailReadyDialog(url);
+}
+
+function createModalOverlay(label){
+  const overlay = document.createElement('div');
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', label);
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:10002;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(12,5,18,.62);';
+  return overlay;
+}
+
+const SHIP_EMAIL_CARD_STYLE = 'width:100%;max-width:520px;max-height:90vh;overflow:auto;box-sizing:border-box;padding:22px;border-radius:14px;background:#FFFFFF;color:#1B1B1B;font-family:inherit;box-shadow:0 12px 48px rgba(0,0,0,.35);';
+const SHIP_EMAIL_PRIMARY_BUTTON_STYLE = 'flex:1 1 220px;min-height:44px;padding:10px 14px;border:0;border-radius:8px;background:var(--vv-red,#E10A0A);color:#FFFFFF;font:inherit;font-size:12px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;text-align:center;text-decoration:none;cursor:pointer;display:flex;align-items:center;justify-content:center;box-sizing:border-box;';
+const SHIP_EMAIL_SECONDARY_BUTTON_STYLE = 'flex:1 1 120px;min-height:44px;padding:10px 14px;border:1px solid var(--vv-squid,#3C1053);border-radius:8px;background:#FFFFFF;color:var(--vv-squid,#3C1053);font:inherit;font-size:12px;font-weight:800;letter-spacing:.03em;text-transform:uppercase;cursor:pointer;box-sizing:border-box;';
+
+// Shown before the report is sent. Resolves { proceed, mailWindow }.
+// The (blank) Gmail tab is opened inside the confirm click so the browser does not block it.
+function showShipEmailDialog({ ship, to, cc, error }){
+  return new Promise(resolve => {
+    const hasRecipients = to.length > 0;
+    const previousFocus = document.activeElement;
+    const overlay = createModalOverlay('Send to Ship Review');
+
+    const listHtml = emails => emails.length
+      ? emails.map(email => escapeHtml(email)).join('<br>')
+      : '<span style="color:#8A7A94;">none</span>';
+
+    const notice = hasRecipients ? '' : `
+      <div style="margin-top:12px;padding:10px 12px;border-left:4px solid #C41425;border-radius:6px;background:#FFF1F2;color:#7A0C16;font-size:12px;line-height:1.5;">
+        ${escapeHtml(error
+          ? `The ship team's email addresses could not be loaded (${error}).`
+          : `No ship-side users were found for ${ship || 'this ship'}.`)}
+        The report will still be sent to Ship Review, but Gmail will not open.
+      </div>`;
+
+    overlay.innerHTML = `
+      <div style="${SHIP_EMAIL_CARD_STYLE}">
+        <div style="font-size:16px;font-weight:800;color:var(--vv-squid,#3C1053);">Send to Ship Review</div>
+        <div style="margin-top:8px;font-size:13px;line-height:1.55;">
+          The report for <b>${escapeHtml(ship || 'this ship')}</b> will be sent to Ship Review.
+          ${hasRecipients
+            ? 'An email to the ship team will then open in your Gmail, ready for you to check and send.'
+            : ''}
+        </div>
+        ${hasRecipients ? `
+          <div style="margin-top:12px;padding:10px 12px;border:1px solid #E4D8E8;border-radius:8px;background:#FBFAFC;font-size:12px;line-height:1.6;max-height:200px;overflow:auto;">
+            <div style="font-weight:800;color:var(--vv-squid,#3C1053);">TO - ship team (${to.length})</div>
+            <div style="margin-bottom:8px;overflow-wrap:anywhere;">${listHtml(to)}</div>
+            <div style="font-weight:800;color:var(--vv-squid,#3C1053);">CC - shoreside team (${cc.length})</div>
+            <div style="overflow-wrap:anywhere;">${listHtml(cc)}</div>
+          </div>
+          <div style="margin-top:8px;font-size:11px;color:#6C5A76;line-height:1.5;">
+            Nothing is emailed until you press Send in Gmail. If a new tab does not open, allow pop-ups for this site.
+          </div>` : ''}
+        ${notice}
+        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;">
+          <button type="button" data-ship-email-cancel style="${SHIP_EMAIL_SECONDARY_BUTTON_STYLE}">Cancel</button>
+          <button type="button" data-ship-email-confirm style="${SHIP_EMAIL_PRIMARY_BUTTON_STYLE}">${hasRecipients ? 'Send to review &amp; open Gmail' : 'Send to review'}</button>
+        </div>
+      </div>`;
+
+    const finish = result => {
+      document.removeEventListener('keydown', onKeydown);
+      overlay.remove();
+      try{ previousFocus?.focus?.(); }catch(_error){}
+      resolve(result);
+    };
+    const onKeydown = event => {
+      if(event.key === 'Escape') finish({ proceed: false, mailWindow: null });
+    };
+
+    overlay.addEventListener('click', event => {
+      if(event.target === overlay) finish({ proceed: false, mailWindow: null });
+    });
+    overlay.querySelector('[data-ship-email-cancel]').addEventListener('click', () => {
+      finish({ proceed: false, mailWindow: null });
+    });
+    overlay.querySelector('[data-ship-email-confirm]').addEventListener('click', () => {
+      let mailWindow = null;
+      if(hasRecipients){
+        try{
+          mailWindow = window.open('about:blank', '_blank');
+          if(mailWindow){
+            mailWindow.document.write('<title>Preparing email</title><p style="font:16px Arial,sans-serif;padding:24px;">Preparing your email in Gmail...</p>');
+          }
+        }catch(_error){
+          mailWindow = null;
+        }
+      }
+      finish({ proceed: true, mailWindow });
+    });
+
+    document.addEventListener('keydown', onKeydown);
+    document.body.appendChild(overlay);
+    overlay.querySelector('[data-ship-email-confirm]').focus();
+  });
+}
+
+// Fallback when the browser blocked the new tab: one click opens Gmail.
+function showGmailReadyDialog(url){
+  const overlay = createModalOverlay('Open Gmail');
+  overlay.innerHTML = `
+    <div style="${SHIP_EMAIL_CARD_STYLE}">
+      <div style="font-size:16px;font-weight:800;color:var(--vv-squid,#3C1053);">Report sent to Ship Review</div>
+      <div style="margin-top:8px;font-size:13px;line-height:1.55;">
+        Your browser blocked the Gmail tab. Click the button to open the email to the ship team.
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;">
+        <button type="button" data-gmail-close style="${SHIP_EMAIL_SECONDARY_BUTTON_STYLE}">Close</button>
+        <a data-gmail-open href="${escapeHtml(url)}" target="_blank" rel="noopener" style="${SHIP_EMAIL_PRIMARY_BUTTON_STYLE}">Open Gmail</a>
+      </div>
+    </div>`;
+  const close = () => overlay.remove();
+  overlay.addEventListener('click', event => { if(event.target === overlay) close(); });
+  overlay.querySelector('[data-gmail-close]').addEventListener('click', close);
+  overlay.querySelector('[data-gmail-open]').addEventListener('click', () => setTimeout(close, 0));
+  document.body.appendChild(overlay);
+}
+
+
+/* ============================================================
    REVIEW
 ============================================================ */
 
@@ -1826,11 +2049,51 @@ function bindReviewButtons(){
       }
 
 
+      const reportId = getReportId();
+      const submitButton = document.getElementById('reviewSubmitBtn');
+
+      /* 1) Who receives the email: ship-side users of this ship (To) and shoreside users (CC). */
+      const mail = { to: [], cc: [], error: '' };
+      if(submitButton) submitButton.disabled = true;
+      try{
+        const recipients = await getReportEmailRecipients(reportId);
+        if(recipients?.success){
+          mail.to = uniqueEmails(recipients.data?.to);
+          const alreadyListed = new Set(mail.to);
+          mail.cc = uniqueEmails(recipients.data?.cc)
+            .filter(email => email !== currentAuthUserEmail && !alreadyListed.has(email));
+        }else{
+          mail.error = String(recipients?.error?.message || 'unknown error');
+        }
+      }catch(error){
+        mail.error = String(error?.message || 'unknown error');
+      }finally{
+        if(submitButton) submitButton.disabled = false;
+      }
+
+      /* 2) Tell the user what will happen and ask them to confirm. */
+      const choice = await showShipEmailDialog({
+        ship: getMeta()?.ship || '',
+        to: mail.to,
+        cc: mail.cc,
+        error: mail.error
+      });
+      if(!choice.proceed) return;
+
+      // Written now, before sending, while the report is still loaded.
+      const draft = mail.to.length ? buildShipHandoverEmail(reportId) : null;
+
+
+      /* 3) Send the report to Ship Review. */
+      shipReviewSentFlag = false;
+
       try{
 
         await review.sendCurrentReportToShip();
 
       }catch(error){
+
+        closeMailWindow(choice.mailWindow);
 
         console.error(
           'reviewSubmitBtn:',
@@ -1843,6 +2106,23 @@ function bindReviewButtons(){
           error
         );
 
+        return;
+
+      }
+
+
+      /* 4) Only if the report really left "open", open the email in the user's Gmail. */
+      const sent = shipReviewSentFlag || await reportNoLongerOpen(reportId);
+      if(!sent){
+        closeMailWindow(choice.mailWindow);
+        return;
+      }
+
+      if(draft){
+        openGmailCompose(
+          buildGmailComposeUrl({ to: mail.to, cc: mail.cc, subject: draft.subject, body: draft.body }),
+          choice.mailWindow
+        );
       }
 
     }
