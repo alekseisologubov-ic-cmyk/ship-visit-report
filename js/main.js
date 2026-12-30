@@ -620,6 +620,8 @@ function applyRoleUI(){
   });
   const migration = document.getElementById('migratePhotosButton');
   if(migration) migration.style.display = isAdmin() ? '' : 'none';
+  const backupAll = document.getElementById('backupAllBtn');
+  if(backupAll) backupAll.style.display = (isAdmin() && BACKUP_ALL_ALLOWED_EMAILS.includes(currentAuthUserEmail)) ? '' : 'none';
   const roleLabel = document.getElementById('authRoleLabel');
   if(roleLabel){
     roleLabel.textContent = isAdmin()
@@ -1619,6 +1621,7 @@ function bindChecklistButtons(){
 
 
   bindClick('submitReportBtn', submitReportFinal);
+  bindClick('backupAllBtn', backupAllSubmittedReportsToDrive);
 
   bindClick(
     'shipReviewBtn',
@@ -1671,6 +1674,8 @@ function bindChecklistButtons(){
    Paste the Web app URL of that script below. While it is empty, nothing is uploaded.
 ============================================================ */
 
+// Only this login sees the one-time "back up all" button.
+const BACKUP_ALL_ALLOWED_EMAILS = ['aleksei.sologubov-ic@virginvoyages.com'];
 const BACKUP_URL = '';
 const BACKUP_SECRET = 'BhV-lBlwiv0pArbFgofGyGQgmRY6Ys2K';
 
@@ -1725,6 +1730,36 @@ async function backupSubmittedReportToDrive(reportId){
   }finally{
     if(pdfUrl) URL.revokeObjectURL(pdfUrl);
   }
+}
+
+
+async function backupAllSubmittedReportsToDrive(){
+  const button = document.getElementById('backupAllBtn');
+  if(!BACKUP_URL){
+    alert('The Drive backup is not connected yet. Add the Apps Script Web app URL to BACKUP_URL in main.js first.');
+    return;
+  }
+  const list = await getSubmittedReports();
+  const reports = list?.success ? list.data : [];
+  if(!reports.length){ alert('There are no submitted reports to back up.'); return; }
+  if(!window.confirm(`Save a PDF copy of all ${reports.length} submitted reports to the Google Drive backup folder?\n\nThis can take a few minutes. Keep this page open.`)) return;
+  if(button) button.disabled = true;
+  let done = 0;
+  const failed = [];
+  for(const report of reports){
+    if(button) button.textContent = `BACKING UP ${done + failed.length + 1} OF ${reports.length}…`;
+    const result = await backupSubmittedReportToDrive(report.id);
+    if(result?.success) done += 1; else failed.push(`${report.ship || 'Report'} ${report.date_on || ''}`);
+  }
+  if(button){
+    button.disabled = false;
+    button.textContent = 'BACK UP ALL SUBMITTED REPORTS TO DRIVE';
+  }
+  alert(
+    `${done} of ${reports.length} reports were sent to the Drive backup folder.` +
+    (failed.length ? `\n\nCould not prepare:\n${failed.join('\n')}` : '') +
+    '\n\nCheck the folder "Ship Visit Reports - Backup" in Google Drive.'
+  );
 }
 
 
