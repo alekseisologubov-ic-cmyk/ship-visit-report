@@ -1685,7 +1685,7 @@ function bindChecklistButtons(){
 ============================================================ */
 
 // Only this login sees the one-time "back up all" button.
-const BACKUP_ALL_ALLOWED_EMAILS = ['aleksei.sologubov-ic@virginvoyages.com'];
+const BACKUP_ALL_ALLOWED_EMAILS = ['aleksei.sologubov@virginvoyages.com'];
 const BACKUP_URL = 'https://script.google.com/macros/s/AKfycbxzDVFUrHgR-kdmkR8x9P-F1F0iNGApPh5UxqnUO-QEn5jSrwfxs8iaNEshdXAiZOlD/exec';
 const BACKUP_SECRET = 'BhV-lBlwiv0pArbFgofGyGQgmRY6Ys2K';
 
@@ -1875,7 +1875,7 @@ async function openShipReview(){
     if(recipients?.success){
       mail.to = uniqueEmails(recipients.data?.to);
       const alreadyListed = new Set(mail.to);
-      mail.cc = uniqueEmails([...(recipients.data?.cc || []), ...ALWAYS_CC_EMAILS])
+      mail.cc = uniqueEmails(recipients.data?.cc)
         .filter(email => email !== currentAuthUserEmail && !alreadyListed.has(email));
     }else{
       mail.error = String(recipients?.error?.message || 'unknown error');
@@ -1959,9 +1959,6 @@ async function openShipReview(){
      CC : the shoreside users
    The user reads the email and presses Send in Gmail.
 ============================================================ */
-
-// Addresses that are always copied on the Ship Review email (in addition to the shoreside team).
-const ALWAYS_CC_EMAILS = ['aleksei.sologubov@virginvoyages.com'];
 
 function uniqueEmails(list){
   const seen = new Set();
