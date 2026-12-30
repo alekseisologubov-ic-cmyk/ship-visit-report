@@ -105,7 +105,7 @@ import {
   setShipboardOpenComment,
   getReportEmailRecipients,
   getAuthContext,
-  signInWithPassword,
+  signInWithGoogle,
   signOutUser,
   getPhotoDisplayUrl,
   uploadPhotoDataUrl,
@@ -523,7 +523,7 @@ async function initializeApp(){
     }
     if(!['admin','reviewer','user','shipboard'].includes(context.role)){
       await signOutUser().catch(() => {});
-      showLoginMessage('This email account is not enabled for Ship Visit Report. Contact the administrator.');
+      showLoginMessage('This Google account is not approved for Ship Visit Report. Contact the administrator.');
       showScreen('login');
       return;
     }
@@ -536,43 +536,41 @@ async function initializeApp(){
 }
 
 function bindLoginForm(){
-  const form = document.getElementById('loginForm');
-  if(!form || loginFormBound) return;
+  const button = document.getElementById('loginGoogle');
+  if(!button || loginFormBound) return;
   loginFormBound = true;
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const email = document.getElementById('loginEmail')?.value || '';
-    const password = document.getElementById('loginPassword')?.value || '';
-    const button = document.getElementById('loginSubmit');
-    if(button){ button.disabled = true; button.textContent = 'SIGNING IN…'; }
+
+  button.addEventListener('click', async () => {
+    button.disabled = true;
     showLoginMessage('');
     try{
-      const result = await signInWithPassword(email, password);
-      if(result?.error) throw result.error;
-
-      // Confirm the authenticated account has an assigned app role before exposing any app screens.
-      const context = await getAuthContext();
-      if(!context || !['admin','reviewer','user','shipboard'].includes(context.role)){
-        await signOutUser().catch(() => {});
-        throw new Error('This account is not enabled for Ship Visit Report. Contact the administrator.');
-      }
-      const passwordField = document.getElementById('loginPassword');
-      if(passwordField) passwordField.value = '';
-      await initializeAuthorizedApp(context);
+      /* Google asks the person to choose an account, then returns to this page signed in. */
+      await signInWithGoogle();
     }catch(error){
-      console.error('Password sign-in failed:', error);
-      showLoginMessage(error?.message || 'Could not sign in. Check your email and password, then try again.');
-    }finally{
-      if(button){ button.disabled = false; button.textContent = 'SIGN IN'; }
+      console.error('Google sign-in failed:', error);
+      showLoginMessage(error?.message || 'Could not start Google sign-in. Try again.');
+      button.disabled = false;
     }
   });
+
+  /* Google sends back an error in the address bar when sign-in is cancelled or refused. */
+  try{
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, '') + '&' + window.location.search.replace(/^\?/, ''));
+    const problem = params.get('error_description') || params.get('error');
+    if(problem){
+      showLoginMessage('Google sign-in did not finish: ' + String(problem).replace(/\+/g, ' '));
+      window.history.replaceState(window.history.state, document.title, window.location.pathname);
+    }
+  }catch(_error){}
 }
 
-function showLoginMessage(message){
+function showLoginMessage(message, isInfo = false){
   const element = document.getElementById('loginError');
   if(element){
     element.textContent = String(message || '');
     element.style.display = message ? 'block' : 'none';
+    element.style.background = isInfo ? '#EEF7F0' : '#FFF0F0';
+    element.style.color = isInfo ? '#14532D' : '#B00020';
   }
 }
 
@@ -7218,8 +7216,6 @@ function bindAdminButton(){
     currentShipResponseReport = null;
     const email = document.getElementById('loginEmail');
     if(email) email.value = '';
-    const password = document.getElementById('loginPassword');
-    if(password) password.value = '';
     showLoginMessage('');
     showScreen('login');
   });
