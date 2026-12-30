@@ -1183,6 +1183,20 @@ function bindHomeButtons(){
 
 function bindCreateReport(){
 
+  /* "+ Add another reviewer" shows the 2nd and then the 3rd reviewer drop-down. */
+  const addReviewerButton = document.getElementById('addReviewerBtn');
+  if(addReviewerButton){
+    addReviewerButton.addEventListener('click', function(){
+      const next = ['reviewer2','reviewer3'].find(id => {
+        const wrap = document.getElementById(id + 'Field');
+        return wrap && wrap.style.display === 'none';
+      });
+      if(next) document.getElementById(next + 'Field').style.display = '';
+      const remaining = ['reviewer2','reviewer3'].some(id => document.getElementById(id + 'Field')?.style.display === 'none');
+      if(!remaining) addReviewerButton.style.display = 'none';
+    });
+  }
+
   bindClick(
     'startBtn',
     handleStartReport
@@ -1193,11 +1207,20 @@ function bindCreateReport(){
 
 function clearSetupFields(){
 
+  ['reviewer2Field','reviewer3Field'].forEach(id => {
+    const wrap = document.getElementById(id);
+    if(wrap) wrap.style.display = 'none';
+  });
+  const addReviewerButton = document.getElementById('addReviewerBtn');
+  if(addReviewerButton) addReviewerButton.style.display = '';
+
   [
     'ship',
     'dateOn',
     'dateOff',
-    'reviewer'
+    'reviewer',
+    'reviewer2',
+    'reviewer3'
 
   ].forEach(
     id => {
@@ -1285,14 +1308,12 @@ async function handleStartReport(){
     '';
 
 
+  /* One to three reviewers (several people can visit the ship together), saved as "A, B, C". */
   const reviewer =
-    document
-      .getElementById(
-        'reviewer'
-      )
-      ?.value
-      .trim() ||
-    '';
+    ['reviewer','reviewer2','reviewer3']
+      .map(id => String(document.getElementById(id)?.value || '').trim())
+      .filter((name, index, all) => name && all.indexOf(name) === index)
+      .join(', ');
 
 
   if(
